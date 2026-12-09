@@ -1,0 +1,11 @@
+# Secrets: .env holds an API key and a keypair path. Never commit it.
+.env
+.env.*
+!.env.example
+*keypair*.json
+
+node_modules/
+__pycache__/
+*.pyc
+.venv/
+.DS_Store
