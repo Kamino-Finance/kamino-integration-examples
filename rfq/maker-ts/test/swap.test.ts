@@ -78,7 +78,7 @@ describe("steps 1 and 2: bid on a swap", () => {
       output_amount: "149850000",
       deadline_secs: 120,
     });
-    const transaction = context.postedBids.get("opportunity")![0]!;
+    const { transaction } = context.postedBids.get("opportunity")![0]!;
     expect(connection.send).toHaveBeenCalledExactlyOnceWith({
       method: "post_bid",
       params: { opportunity_id: "opportunity", bidder: FIXED_MAKER, output_amount: "149850000", transaction },
@@ -119,7 +119,7 @@ describe("step 3: execute", () => {
 
   /** The frame the server sends: the posted bid over another blockhash, signed by the user, then `change` applied. */
   function executeFrame(postedBids: PostedBids, change: (message: CompiledMessage) => CompiledMessage = (message) => message) {
-    const posted = getTransactionDecoder().decode(Buffer.from(postedBids.get("opportunity")![0]!, "hex"));
+    const posted = getTransactionDecoder().decode(Buffer.from(postedBids.get("opportunity")![0]!.transaction, "hex"));
     const message = change({ ...messageDecoder.decode(posted.messageBytes) as CompiledMessage, lifetimeToken: USDC });
 
     const transaction = getTransactionEncoder().encode({

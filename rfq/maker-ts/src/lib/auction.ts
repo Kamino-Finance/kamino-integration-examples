@@ -44,7 +44,7 @@ const BidResponseSchema = z.looseObject({
   created_at: z.string(),
 });
 
-/** A bid without a bundle won: the transaction waits for the maker's signature. */
+/** A bid won: the transaction waits for the maker's signature. */
 const ExecuteSchema = z.object({
   type: z.literal("execute"),
   bid_id: z.string(),
@@ -53,16 +53,6 @@ const ExecuteSchema = z.object({
 });
 
 export type ExecuteMessage = z.infer<typeof ExecuteSchema>;
-
-/** A bundle bid won: every transaction is fully signed and waits to be sent to Jito. */
-const ExecuteBundleSchema = z.object({
-  type: z.literal("execute_bundle"),
-  bid_id: z.string(),
-  opportunity_id: z.string(),
-  transactions: z.array(hexString).min(1),
-});
-
-export type ExecuteBundleMessage = z.infer<typeof ExecuteBundleSchema>;
 
 // `mode`, `status`, `reason` and `code` are open sets on the server side, so any string is accepted.
 const SocketMessageSchema = z.discriminatedUnion("type", [
@@ -81,7 +71,6 @@ const SocketMessageSchema = z.discriminatedUnion("type", [
     reason: z.string().optional(),
   }),
   ExecuteSchema,
-  ExecuteBundleSchema,
   z.object({ type: z.literal("error"), code: z.string(), error: z.string() }),
 ]);
 
@@ -130,14 +119,19 @@ export function isTerminalBidStatus(status: string): boolean {
 
 // ── Messages to the server ──────────────────────────────────────────────
 
+/** Transactions to land around a bid as one Jito bundle, hex, posted unsigned: `before`, the bid, `after`. */
+export interface BidBundle {
+  before: string[];
+  after: string[];
+}
+
 export interface PostBidParams {
   opportunity_id: string;
   bidder: Address;
   output_amount: string;
   /** The bid transaction, hex. */
   transaction: string;
-  /** Fully signed transactions to land around the bid as one Jito bundle, hex. */
-  bundle?: { before: string[]; after: string[] };
+  bundle?: BidBundle;
 }
 
 export interface SendTransactionParams {
@@ -169,7 +163,7 @@ export interface ConnectOptions {
 /** A frame as logged: signed transactions are replaced, so the log never holds one that could land. */
 export function forLog(frame: SocketMessage | ClientMessage): string {
   return JSON.stringify(frame, (key, value: unknown) =>
-    (key === "transaction" || key === "transactions" || key === "bundle" ? "<omitted>" : value));
+    (key === "transaction" || key === "bundle" ? "<omitted>" : value));
 }
 
 /**

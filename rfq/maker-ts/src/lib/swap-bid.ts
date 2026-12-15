@@ -5,7 +5,7 @@
  * instructions and compiles them. What happens to the transaction next is the
  * difference between the examples, so it stays in each example file.
  */
-import { type Address, type BlockhashLifetimeConstraint, type Transaction } from "@solana/kit";
+import { type Address, type BlockhashLifetimeConstraint, type Instruction, type Transaction } from "@solana/kit";
 
 import {
   requestSwapInstructions,
@@ -78,11 +78,13 @@ export type PreparedSwapBid =
     blockhash: BlockhashLifetimeConstraint;
   };
 
+/** `appended` are the maker's own instructions, placed after the server's. */
 export async function prepareSwapBid(
   opportunity: Opportunity,
   maker: Address,
   market: Market,
   deps: SwapBidDependencies,
+  appended: readonly Instruction[] = [],
 ): Promise<PreparedSwapBid> {
   if (opportunity.user_wallet === maker) {
     return { kind: "skip", reason: "user_wallet equals maker" };
@@ -141,7 +143,7 @@ export async function prepareSwapBid(
   });
 
   const transaction = assembleBid({
-    instructions: decodeWireInstructions([...response.pre_ixs, ...response.post_ixs]),
+    instructions: [...decodeWireInstructions([...response.pre_ixs, ...response.post_ixs]), ...appended],
     feePayer: response.fee_payer,
     blockhash,
   });
