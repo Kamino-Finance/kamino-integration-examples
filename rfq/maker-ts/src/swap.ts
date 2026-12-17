@@ -71,7 +71,7 @@ export async function bidOnSwap(
   if (context.dryRun) return { kind: "simulated_not_posted", simulation: await context.simulate(bid.transaction) };
 
   const transaction = encodeTransaction(bid.transaction);
-  rememberBid(context.postedBids, opportunity.id, transaction);
+  rememberBid(context.postedBids, opportunity.id, { transaction });
 
   connection.send({
     method: "post_bid",

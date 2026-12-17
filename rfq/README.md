@@ -7,7 +7,7 @@ This directory holds runnable examples that use only the public HTTP and WebSock
 | Example | Role | What it does |
 |---|---|---|
 | [`maker-ts/src/swap.ts`](maker-ts/src/swap.ts) | Maker | TypeScript bot that quotes one token pair (SOL/USDC by default) from its own inventory |
-| [`maker-ts/src/swap-bundle.ts`](maker-ts/src/swap-bundle.ts) | Maker | The same bot, bidding with a Jito bundle that pays its own tip |
+| [`maker-ts/src/swap-bundle.ts`](maker-ts/src/swap-bundle.ts) | Maker | The same bot, bidding with a Jito bundle and paying the Jito tip from its swap |
 | [`taker-py/`](taker-py) | Integrator | Python script that requests a quote, signs it as the user, and executes it |
 
 Run both against each other to see a full swap from both sides.
@@ -87,7 +87,7 @@ Opening the WebSocket counts as one HTTP request; messages on it count only agai
 8. The maker checks that the transaction is the bid it posted, signs last, and returns it in `send_transaction`. The server lands it and waits for confirmation.
 9. Each maker hears its outcome over the WebSocket: `lost`, or `won` followed by `settled`, `failed` or `expired`.
 
-A filled quote can be executed until its `expires_at`; rely on that value, not on a fixed number. For a quote with no signature the window runs from the auction's close, at most 40 seconds, and ends sooner if the swap's on-chain deadline comes first. A bundle quote's window instead runs from when the maker posted its bid, within the life of the blockhash the maker signed. A quote signed over its quoted blockhash also stops working when that blockhash expires, which can be sooner. Sign and execute in the same process that requested the quote.
+A filled quote can be executed until its `expires_at`; rely on that value, not on a fixed number. A quote signed over its quoted blockhash also stops working when that blockhash expires, which can be sooner. Sign and execute in the same process that requested the quote.
 
 ## Wallets and funding
 
@@ -144,26 +144,26 @@ With a valid key it logs the maker's inventory of both mints, `SEND {"method":"s
 
 **Pricing.** The bot reads USD prices for both mints from `https://api.kamino.finance/prices?env=mainnet-beta&source=scope`, converts the input at mid, and keeps `SPREAD_BPS` for itself. It prices only from rows whose `oracleStatus` is `live`, and refuses the opportunity otherwise. It skips opportunities for other pairs, inputs worth more than `MAX_NOTIONAL_USD`, and quotes larger than its inventory. Each opportunity is checked against the full inventory, so concurrent bids can together promise more than you hold; keep `MAX_NOTIONAL_USD` modest. `MINT_A` and `MINT_B` choose the pair; both must be SPL Token mints (Token-2022 is not supported by this example).
 
-**Bidding with a Jito bundle.** `swap-bundle.ts` is the same maker, but each bid carries a second transaction that pays a Jito tip, and the two land together as one Jito bundle. Your maker key needs the bundle permission from Kamino; without it every bid is refused with `this account is not allowed to post bundle bids`. Set `JITO_BLOCK_ENGINE_URL` and `JITO_TIP_LAMPORTS` in `.env`, and keep SOL in the maker wallet for the tip and the tip transaction's fee.
+**Bidding with a Jito bundle.** `swap-bundle.ts` is the same maker, but its swap also pays a Jito tip and each bid carries a second transaction, and the two land together as one Jito bundle. The second transaction is a placeholder memo; a real maker puts its own work there, such as a hedge of the filled swap. Your maker key needs the bundle permission from Kamino; without it every bid is refused with `this account is not allowed to post bundle bids`. Set `JITO_BLOCK_ENGINE_URL` and `JITO_TIP_LAMPORTS` in `.env`, and keep SOL in the maker wallet for the tip and the memo transaction's fee.
 
 ```bash
 npm run start:bundle
 ```
 
-This maker signs its swap when it posts the bid. When the bid wins and the user executes, the server sends `execute_bundle` and the bot sends the bundle to Jito itself. See [Bid with a Jito bundle](#bid-with-a-jito-bundle).
+This maker posts its swap unsigned, like the first example, with the tip appended to it and an unsigned memo transaction before it. When the bid wins and the user executes, the server sends `execute`; the bot checks and signs the swap as the first example does, signs the memo over the swap's blockhash, and sends the two to Jito itself. See [Bid with a Jito bundle](#bid-with-a-jito-bundle).
 
 **Code map.** Each example file reads top to bottom as the steps of one bid. The steps themselves are in `src/lib/`, one file per concern, so you can take a file or replace one:
 
 | File | What it holds |
 |---|---|
 | `src/swap.ts` | Example 1: post an unsigned bid, sign it on `execute` |
-| `src/swap-bundle.ts` | Example 2: post a signed bid with a tip transaction, send the bundle on `execute_bundle` |
+| `src/swap-bundle.ts` | Example 2: post an unsigned bid that pays a Jito tip, with a memo companion; sign it on `execute` and send the bundle to Jito |
 | `src/lib/swap-bid.ts` | From an opportunity to a bid transaction: the steps both examples share |
 | `src/lib/pricing.ts` | The price feed and the quote math |
 | `src/lib/auction.ts` | The auction server API: WebSocket messages, the connection, the instructions call |
 | `src/lib/transaction.ts` | Build, sign and encode transactions |
 | `src/lib/execute.ts` | Keep posted bids; check and sign the transaction from `execute` |
-| `src/lib/jito.ts` | The tip transaction and bundle submission |
+| `src/lib/jito.ts` | The tip instruction, the memo companion and bundle submission |
 | `src/lib/chain.ts` | Solana RPC reads: mints, balances, blockhash, simulation |
 | `src/lib/config.ts` | `.env` settings and the maker keypair |
 | `src/lib/errors.ts`, `src/lib/http.ts` | The error type and how an example exits on one, and the JSON request helper |
@@ -211,9 +211,9 @@ python swap.py \
 
 The script signs the transaction the server returns without inspecting its instructions, so it trusts the RFQ server to have built the swap you asked for. A production integration should decode the transaction and check the transfers before signing.
 
-When the quoted transaction carries no signature, the script fetches a recent blockhash from `--rpc-url` (default `$RPC_URL`) and writes it over the quoted one before signing. Without an RPC URL it signs the quote as received and says so; execute then works only while the quoted blockhash is valid. A quote that already carries a signature is always signed as received.
+When the quoted transaction carries no signature, the script fetches a recent blockhash from `--rpc-url` (default `$RPC_URL`) and writes it over the quoted one before signing. Without an RPC URL it signs the quote as received and says so; the quoted blockhash stays valid until `expires_at`. A quote that already carries a signature is always signed as received.
 
-A filled run prints the bid id, the output amount and the time left before `expires_at`. Without `--no-execute` it then prints what happened to the blockhash and each signature slot as `signed` or `empty`. After you sign, your slot is signed, and so is the maker's if it signed when it bid (a bundle quote); the server signs at execute, and otherwise the maker signs last. Without fills, it exits with `error: no fill: no_eligible_bid`. A bad key exits with `error: quote failed with HTTP 401: invalid api key`.
+A filled run prints the bid id, the output amount and the time left before `expires_at`. Without `--no-execute` it then prints what happened to the blockhash and each signature slot as `signed` or `empty`. After you sign, your slot is signed; the server signs at execute, and the maker signs last unless the quote arrived already signed. Without fills, it exits with `error: no fill: no_eligible_bid`. A bad key exits with `error: quote failed with HTTP 401: invalid api key`.
 
 ## Maker API
 
@@ -380,7 +380,7 @@ Posting, winning and signing on `execute` work as for an atomic bid.
 
 Send the same `output_amount` you built the instructions with. The server acknowledges with `bid_result` carrying the stored bid and its `id`. A newer bid from you on the same opportunity replaces the older one.
 
-Swap bids go over the WebSocket only. A bid without a bundle must come from the connection that will sign it on `execute`, and a bundle can only be posted there; the REST bid route does not take swap bids.
+Swap bids go over the WebSocket only. A bid must come from the connection that will sign it on `execute`; the REST bid route does not take swap bids.
 
 ### Sign the winning bid
 
@@ -409,22 +409,18 @@ The WebSocket rate limit can drop a `send_transaction`. Sending it again is harm
 A bundle bid carries companion transactions that must land with the swap, as one [Jito bundle](https://docs.jito.wtf/lowlatencytxnsend/). It is for swap opportunities only, and only for maker keys that Kamino has granted the bundle permission.
 
 ```json
-{"method": "post_bid", "params": {"opportunity_id": "3f2504e0-4f89-11d3-9a0c-0305e82c3301", "bidder": "<maker wallet>", "output_amount": "1500000", "transaction": "<hex>", "bundle": {"before": [], "after": ["<hex>"]}}}
+{"method": "post_bid", "params": {"opportunity_id": "3f2504e0-4f89-11d3-9a0c-0305e82c3301", "bidder": "<maker wallet>", "output_amount": "1500000", "transaction": "<hex>", "bundle": {"before": ["<hex>"], "after": []}}}
 ```
 
-The rules differ from a bid without a bundle:
+Post the swap exactly as a bid without a bundle: unsigned, with the user as fee payer. On top of that:
 
-1. Sign the maker's slot of the swap when you post it. The user's and the server's slots stay empty. The user later signs the transaction exactly as quoted, blockhash included.
-2. Every transaction in `before` and `after` must be fully signed. The bundle lands as `before`, the swap, `after`, and holds at most 5 transactions in all. No two may have the same message.
-3. Pay the Jito tip in the bundle. The example puts one tip transaction in `after`. That transaction is fully signed and valid by itself: once posted, it can land without the swap until its blockhash expires, whether or not the bid wins. A production maker should make the tip fail unless the swap has settled.
+1. Post every transaction in `before` and `after` with its signature slots empty, like the swap; a signature there is ignored. You sign them when you land the bundle. The bundle lands as `before`, the swap, `after`, and holds at least one companion and at most 5 transactions in all. No two may have the same message.
+2. The swap and every companion must carry a blockhash still valid when the auction closes.
+3. Pay the Jito tip in the bundle. The example appends the tip transfer to the swap itself, so the tip is paid only if the swap lands, and puts the swap last, where Jito advises the tip to be. Your own instructions in the swap must not touch the user's accounts or need the user's or the server's signature, or the swap fails on chain.
 
-When the bid wins and the user executes, the server adds its signature and sends every transaction, in landing order, to the connection that posted the bid:
+When the bid wins and the user executes, the server sends `execute` with the swap only, as for a bid without a bundle; your companions are not sent back. Check and sign the swap as described in [Sign the winning bid](#sign-the-winning-bid). Sign your companions over the swap's blockhash, which is newer than the one they were posted with. Nothing you posted can land without the swap, because none of it was signed. Then send the swap and its companions, in landing order, to a Jito block engine as one bundle (`sendBundle`).
 
-```json
-{"type": "execute_bundle", "bid_id": "7c9e6679-7425-40de-944b-e07fc1f90ae7", "opportunity_id": "3f2504e0-4f89-11d3-9a0c-0305e82c3301", "transactions": ["<hex>", "<hex>"]}
-```
-
-Send them to a Jito block engine as one bundle (`sendBundle`). The server never broadcasts a bundle and there is no reply to send; the outcome follows as a `bid_status_update`. A bundle that does not land fails the bid and is a strike on your maker account. You get no `execute` frame for a bundle bid.
+The server never broadcasts any part of a bundle, and `send_transaction` is refused for a bundle bid; the outcome follows as a `bid_status_update`. A bundle that does not land fails the bid and is a strike on your maker account.
 
 ### Bid outcomes
 
@@ -437,7 +433,7 @@ Send them to a Jito block engine as one bundle (`sendBundle`). The server never 
 | Status | Meaning |
 |---|---|
 | `pending` | Accepted, auction still running |
-| `won` | Selected. When the user executes, a bid without a bundle gets `execute` for you to sign, and a bundle bid gets `execute_bundle` for you to send to Jito. The bid stays `won` until its outcome is known |
+| `won` | Selected. When the user executes, you get `execute` to sign; a bundle bid's swap then goes to Jito with its companions. The bid stays `won` until its outcome is known |
 | `settled` | Landed on chain |
 | `failed` | Did not settle; see `reason` |
 | `lost` | Another bid won |
@@ -450,7 +446,7 @@ Keep a posted bid transaction until its bid is `settled`, `failed`, `lost` or `e
 
 ### What others can see
 
-Every maker subscribed to `swap` receives every swap opportunity, including the user's wallet and amount. Bids are never broadcast: `bid_result`, `bid_status_update`, `execute` and `execute_bundle` go only to the connection that posted the bid.
+Every maker subscribed to `swap` receives every swap opportunity, including the user's wallet and amount. Bids are never broadcast: `bid_result`, `bid_status_update` and `execute` go only to the connection that posted the bid.
 
 Two read routes need no key:
 
@@ -526,7 +522,7 @@ Errors: `400` for a malformed request or a user who cannot fund the input (the m
 
 A filled quote is one of two kinds, told apart by its transaction:
 
-- **No signature at all.** The maker signs after the user and the server. Write a recent blockhash over the message's blockhash immediately before the user signs, fetched at `confirmed` commitment or stronger, and change nothing else. A client that keeps the quoted blockhash still works while that blockhash is valid.
+- **No signature at all.** The maker signs after the user and the server. The quoted blockhash stays valid until `expires_at`. You may write a more recent one over it immediately before the user signs, fetched at `confirmed` commitment or stronger; change nothing else.
 - **A signature present.** The maker has signed the quoted message. Sign the transaction exactly as quoted: a new blockhash would void that signature.
 
 Then find the user's wallet among the transaction's signers, sign the message bytes with the user's key, and write the 64-byte signature into that slot. The server rejects a transaction whose message differs from the quote in anything but the blockhash of an unsigned quote.

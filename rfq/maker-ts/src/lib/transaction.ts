@@ -5,6 +5,8 @@ import {
   compileTransaction,
   createTransactionMessage,
   getBase64Encoder,
+  getCompiledTransactionMessageDecoder,
+  getCompiledTransactionMessageEncoder,
   getTransactionDecoder,
   getTransactionEncoder,
   partiallySignTransaction,
@@ -15,6 +17,7 @@ import {
   type BlockhashLifetimeConstraint,
   type Instruction,
   type KeyPairSigner,
+  type SignaturesMap,
   type Transaction,
 } from "@solana/kit";
 
@@ -61,6 +64,22 @@ export function assembleBid(params: AssembleBidParams): Transaction {
 /** Fills the maker's signature slot and leaves every other slot as it is. */
 export async function signAsMaker(transaction: Transaction, maker: KeyPairSigner): Promise<Transaction> {
   return partiallySignTransaction([maker.keyPair], transaction);
+}
+
+/** The blockhash a transaction's message carries. */
+export function blockhashOf(transaction: Transaction): string {
+  return getCompiledTransactionMessageDecoder().decode(transaction.messageBytes).lifetimeToken;
+}
+
+/** The same message over another blockhash, with every signature slot empty. */
+export function overBlockhash(transaction: Transaction, blockhash: string): Transaction {
+  const message = getCompiledTransactionMessageDecoder().decode(transaction.messageBytes);
+  const signatures = Object.fromEntries(Object.keys(transaction.signatures).map((signer) => [signer, null]));
+
+  return {
+    messageBytes: getCompiledTransactionMessageEncoder().encode({ ...message, lifetimeToken: blockhash }) as Transaction["messageBytes"],
+    signatures: signatures as SignaturesMap,
+  };
 }
 
 /** The server exchanges transactions as hex. */

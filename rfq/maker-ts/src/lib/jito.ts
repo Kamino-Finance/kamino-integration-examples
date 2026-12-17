@@ -1,6 +1,6 @@
 /**
- * Jito bundles: the tip transaction a bundle bid carries, and sending the winning
- * bundle to a Jito block engine. Only the bundle example uses this.
+ * Jito bundles: the tip a bundle bid pays, its placeholder companion, and sending the
+ * winning bundle to a Jito block engine. Only the bundle example uses this.
  */
 import {
   AccountRole,
@@ -14,11 +14,9 @@ import {
   pipe,
   setTransactionMessageFeePayer,
   setTransactionMessageLifetimeUsingBlockhash,
-  signTransaction,
   type Address,
   type BlockhashLifetimeConstraint,
   type Instruction,
-  type KeyPairSigner,
   type Transaction,
 } from "@solana/kit";
 import { z } from "zod";
@@ -41,7 +39,7 @@ const MIN_TIP_LAMPORTS = 1_000n;
 export interface JitoConfig {
   /** For example https://mainnet.block-engine.jito.wtf. */
   blockEngineUrl: string;
-  /** The tip each bid's tip transaction pays from the maker wallet. */
+  /** The tip each bid pays from the maker wallet. */
   tipLamports: bigint;
 }
 
@@ -76,47 +74,45 @@ export async function fetchTipAccounts(blockEngineUrl: string): Promise<Address[
   return accounts.map((account) => address(account));
 }
 
-export interface TipTransactionParams {
-  maker: KeyPairSigner;
-  tipAccount: Address;
-  lamports: bigint;
-  /** Must differ between bids. The examples pass the opportunity id. */
+/**
+ * The Jito tip, as an instruction for the maker to append to its own swap
+ * transaction. Inside the swap it is paid only if the swap lands, so no tip exists
+ * that could land on its own.
+ */
+export function tipInstruction(maker: Address, tipAccount: Address, lamports: bigint): Instruction {
+  return {
+    programAddress: SYSTEM_PROGRAM,
+    accounts: [
+      { address: maker, role: AccountRole.WRITABLE_SIGNER },
+      { address: tipAccount, role: AccountRole.WRITABLE },
+    ],
+    data: Uint8Array.from([...getU32Encoder().encode(SYSTEM_TRANSFER), ...getU64Encoder().encode(lamports)]),
+  };
+}
+
+export interface MemoTransactionParams {
+  maker: Address;
+  /** Must differ between bids: the server and Jito both refuse a repeated message. */
   memo: string;
   blockhash: BlockhashLifetimeConstraint;
 }
 
 /**
- * One fully signed transaction that pays the Jito tip from the maker.
- *
- * The memo keeps the signature unique: two bids built on the same blockhash would
- * otherwise share a tip transaction, and Jito would refuse the second bundle once the
- * first has landed.
- *
- * Accepted risk for an example: the transfer is valid by itself. Every bid hands it
- * to the server, and until its blockhash expires it can land without the swap, won or
- * not. A production maker should make the tip transaction fail unless the swap has
- * settled.
+ * A placeholder companion: one memo the maker pays for, with its signature slot empty.
+ * A bundle bid must carry at least one companion; a real maker puts its own work here,
+ * such as a hedge of the filled swap.
  */
-export async function buildTipTransaction(params: TipTransactionParams): Promise<Transaction> {
-  const transfer: Instruction = {
-    programAddress: SYSTEM_PROGRAM,
-    accounts: [
-      { address: params.maker.address, role: AccountRole.WRITABLE_SIGNER },
-      { address: params.tipAccount, role: AccountRole.WRITABLE },
-    ],
-    data: Uint8Array.from([...getU32Encoder().encode(SYSTEM_TRANSFER), ...getU64Encoder().encode(params.lamports)]),
-  };
-
+export function buildMemoTransaction(params: MemoTransactionParams): Transaction {
   const memo: Instruction = { programAddress: MEMO_PROGRAM, data: new TextEncoder().encode(params.memo) };
 
   const message = pipe(
     createTransactionMessage({ version: "legacy" }),
-    (value) => setTransactionMessageFeePayer(params.maker.address, value),
+    (value) => setTransactionMessageFeePayer(params.maker, value),
     (value) => setTransactionMessageLifetimeUsingBlockhash(params.blockhash, value),
-    (value) => appendTransactionMessageInstructions([transfer, memo], value),
+    (value) => appendTransactionMessageInstructions([memo], value),
   );
 
-  return signTransaction([params.maker.keyPair], compileTransaction(message));
+  return compileTransaction(message);
 }
 
 /**

@@ -2,8 +2,8 @@
 """Request an RFQ swap quote, sign it as the user, and execute it.
 
 Quoting, signing and executing happen in one process because a filled quote
-stays executable only until its `expires_at`, at most 40 seconds after the
-auction closed.
+stays executable only until its `expires_at`, seconds after the auction
+closed.
 
 A quote whose transaction carries no signature may get a recent blockhash
 before the user signs: the maker and the server sign after the user. With
@@ -259,10 +259,10 @@ def run(args):
 
     transaction = WireTransaction(bytes.fromhex(quote["transaction"]))
     if not transaction.is_unsigned():
-        # A bundle bid: the maker signed the quoted blockhash, so it must stay.
+        # A deprecated signed bundle bid: the maker signed the quoted blockhash, so it must stay.
         print("blockhash     kept as quoted: the maker has already signed this transaction")
     elif not args.rpc_url:
-        print("blockhash     kept as quoted (no --rpc-url); execute fails once that blockhash expires")
+        print("blockhash     kept as quoted (no --rpc-url)")
     else:
         transaction.replace_blockhash(fetch_recent_blockhash(args.rpc_url))
         print(f"blockhash     replaced with {b58encode(transaction.blockhash)}")

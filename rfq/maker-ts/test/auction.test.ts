@@ -62,7 +62,6 @@ describe("socket frames", () => {
   it.each([
     { type: "error", code: "rate_limited", error: "too many messages" },
     { type: "execute", bid_id: "bid", opportunity_id: "opportunity", transaction: "01ab" },
-    { type: "execute_bundle", bid_id: "bid", opportunity_id: "opportunity", transactions: ["01ab", "02cd"] },
     { type: "opportunity_removed", id: "opportunity", mode: "a_mode_added_later" },
     { type: "bid_status_update", bid_id: "bid", opportunity_id: "opportunity", status: "failed", reason: "a_new_reason" },
     {
@@ -85,7 +84,6 @@ describe("socket frames", () => {
     ["negative input_amount", { type: "new_opportunity", opportunity: opportunity({ input_amount: "-1" }) }],
     ["status without opportunity_id", { type: "bid_status_update", bid_id: "bid", status: "failed" }],
     ["execute with a non-hex transaction", { type: "execute", bid_id: "bid", opportunity_id: "opportunity", transaction: "01zz" }],
-    ["execute_bundle without transactions", { type: "execute_bundle", bid_id: "bid", opportunity_id: "opportunity", transactions: [] }],
   ])("rejects %s", (_name, value) => {
     expect(() => frame(value)).toThrowError(MakerError);
   });
@@ -100,10 +98,6 @@ describe("frame logging", () => {
     [
       { type: "execute" as const, bid_id: "bid", opportunity_id: "opportunity", transaction: "01ab" },
       '{"type":"execute","bid_id":"bid","opportunity_id":"opportunity","transaction":"<omitted>"}',
-    ],
-    [
-      { type: "execute_bundle" as const, bid_id: "bid", opportunity_id: "opportunity", transactions: ["01ab", "02cd"] },
-      '{"type":"execute_bundle","bid_id":"bid","opportunity_id":"opportunity","transactions":"<omitted>"}',
     ],
   ])("logs a frame with its ids and without its transaction", (frame, logged) => {
     expect(forLog(frame)).toBe(logged);
