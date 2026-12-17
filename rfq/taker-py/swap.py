@@ -4,10 +4,6 @@
 Quoting, signing and executing happen in one process because a filled quote
 stays executable only until its `expires_at`, seconds after the auction
 closed.
-
-A quote whose transaction carries no signature may get a recent blockhash
-before the user signs: the maker and the server sign after the user. With
---rpc-url the script fetches one and writes it over the quoted blockhash.
 """
 import argparse
 import http.client
@@ -39,20 +35,12 @@ def b58encode(data):
     return "1" * (len(data) - len(data.lstrip(b"\0"))) + text
 
 
-def b58decode(text):
-    number = 0
-    for character in text:
-        number = number * 58 + B58_ALPHABET.index(character)
-    zeros = len(text) - len(text.lstrip("1"))
-    return bytes(zeros) + number.to_bytes((number.bit_length() + 7) // 8, "big")
-
-
 def post_json(operation, url, body, headers):
     """POST JSON and return (status, decoded body). Raises SwapError when no response
     arrives, including a connection lost after the request was sent.
 
-    Errors name the operation and the host, never the URL: an RPC URL often carries an
-    API key in its path or query."""
+    Errors name the operation and the host, never the URL: a URL may carry an API key
+    in its path or query."""
     host = urllib.parse.urlsplit(url).hostname
     try:
         request = urllib.request.Request(
@@ -74,25 +62,6 @@ def post_json(operation, url, body, headers):
             return error.code, {"error": raw}
     except (OSError, http.client.HTTPException) as error:
         raise SwapError(f"{operation} to {host} got no response: {error}") from error
-
-
-def fetch_recent_blockhash(rpc_url):
-    status, reply = post_json(
-        "getLatestBlockhash",
-        rpc_url,
-        {"jsonrpc": "2.0", "id": 1, "method": "getLatestBlockhash", "params": [{"commitment": "confirmed"}]},
-        {},
-    )
-    if status != 200 or "error" in reply:
-        raise SwapError(f"getLatestBlockhash failed with HTTP {status}: {reply.get('error', reply)}")
-    text = reply["result"]["value"]["blockhash"]
-    try:
-        blockhash = b58decode(text)
-    except ValueError:
-        blockhash = b""
-    if len(blockhash) != 32:
-        raise SwapError(f"getLatestBlockhash returned an invalid blockhash: {text}")
-    return blockhash
 
 
 def load_signing_key(path):
@@ -130,36 +99,20 @@ class WireTransaction:
         is_versioned = message[0] & 0x80
         # Skip the version byte if present, then the 3-byte message header.
         # Signers are the first `signature_count` account keys, in slot order.
-        account_count, offset = read_shortvec(message, (1 if is_versioned else 0) + 3)
+        _, offset = read_shortvec(message, (1 if is_versioned else 0) + 3)
         self.signers = [message[offset + 32 * i: offset + 32 * (i + 1)] for i in range(self.signature_count)]
-        # The recent blockhash follows the account keys.
-        self.blockhash_start = self.message_start + offset + 32 * account_count
 
     @property
     def message(self):
         return bytes(self.raw[self.message_start:])
 
-    @property
-    def blockhash(self):
-        return bytes(self.raw[self.blockhash_start: self.blockhash_start + 32])
-
     def signature(self, slot):
         start = self.signatures_start + 64 * slot
         return bytes(self.raw[start: start + 64])
 
-    def is_unsigned(self):
-        return all(self.signature(slot) == bytes(64) for slot in range(self.signature_count))
-
-    def replace_blockhash(self, blockhash):
-        """Write a recent blockhash over the quoted one. Only a quote nobody has signed
-        allows it: a signature already present covers the quoted blockhash."""
-        if not self.is_unsigned():
-            raise SwapError("the quoted transaction is already signed; its blockhash must stay")
-        self.raw[self.blockhash_start: self.blockhash_start + 32] = blockhash
-
     def sign(self, signing_key, public_key):
-        """Fill the user's signature slot. Apart from the blockhash of an unsigned quote,
-        the message must stay byte-identical: /swaps/execute refuses any other change.
+        """Fill the user's signature slot. The message must stay byte-identical:
+        /swaps/execute refuses a changed one.
 
         The transaction is signed as the server returned it. A production integration
         can decode and check it here before signing."""
@@ -194,12 +147,6 @@ def build_parser():
         "--url",
         default="https://api.dev.kamino.finance/rfq/v1",
         help="RFQ API base URL (default: https://api.dev.kamino.finance/rfq/v1)",
-    )
-    parser.add_argument(
-        "--rpc-url",
-        default=os.environ.get("RPC_URL"),
-        help="Solana RPC URL, used to set a recent blockhash on an unsigned quote before signing "
-        "(default: $RPC_URL; without one the quote is signed as received)",
     )
     parser.add_argument(
         "--auction-ms",
@@ -258,22 +205,9 @@ def run(args):
         return 0
 
     transaction = WireTransaction(bytes.fromhex(quote["transaction"]))
-    if not transaction.is_unsigned():
-        # A deprecated signed bundle bid: the maker signed the quoted blockhash, so it must stay.
-        print("blockhash     kept as quoted: the maker has already signed this transaction")
-    elif not args.rpc_url:
-        print("blockhash     kept as quoted (no --rpc-url)")
-    else:
-        transaction.replace_blockhash(fetch_recent_blockhash(args.rpc_url))
-        print(f"blockhash     replaced with {b58encode(transaction.blockhash)}")
-    # The server signs at execute. The maker signs last, unless it signed when it bid.
+    # Sign as quoted. The server signs at execute, and the maker signs last unless it
+    # signed when it bid.
     transaction.sign(signing_key, public_key)
-    for slot, signer in enumerate(transaction.signers):
-        state = "empty" if transaction.signature(slot) == bytes(64) else "signed"
-        owner = ""
-        if signer == public_key:
-            owner = "  <- you, the fee payer" if slot == 0 else "  <- you"
-        print(f"slot {slot}        {b58encode(signer)} {state}{owner}")
 
     api = urllib.parse.urlsplit(base_url)
     bid_route = f"GET {api.path}/bids/{quote['bid_id']} on {api.hostname}"

@@ -12,7 +12,7 @@ from unittest import mock
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 import swap
-from swap import SwapError, WireTransaction, b58decode, b58encode
+from swap import SwapError, WireTransaction
 
 
 def raw_key(private_key):
@@ -20,7 +20,6 @@ def raw_key(private_key):
 
 
 QUOTED_BLOCKHASH = bytes([3] * 32)
-RECENT_BLOCKHASH = bytes([4] * 32)
 
 
 def quoted_transaction(signers, signatures, versioned):
@@ -69,51 +68,15 @@ class SignTest(unittest.TestCase):
             WireTransaction(raw).sign(self.user, raw_key(self.user))
 
 
-class ReplaceBlockhashTest(unittest.TestCase):
-    def setUp(self):
-        self.user = Ed25519PrivateKey.generate()
-        self.signers = [raw_key(self.user), bytes([6] * 32), bytes([5] * 32)]
-
-    def test_replaces_exactly_the_blockhash_of_an_unsigned_quote(self):
-        for versioned in (False, True):
-            with self.subTest(versioned=versioned):
-                raw = quoted_transaction(self.signers, [bytes(64)] * 3, versioned)
-                transaction = WireTransaction(raw)
-
-                transaction.replace_blockhash(RECENT_BLOCKHASH)
-
-                start = raw.index(QUOTED_BLOCKHASH)
-                self.assertEqual(transaction.blockhash, RECENT_BLOCKHASH)
-                self.assertEqual(bytes(transaction.raw), raw[:start] + RECENT_BLOCKHASH + raw[start + 32:])
-                transaction.sign(self.user, raw_key(self.user))
-                self.user.public_key().verify(transaction.signature(0), transaction.message)
-
-    def test_leaves_a_quote_with_a_signature_untouched(self):
-        for versioned in (False, True):
-            with self.subTest(versioned=versioned):
-                raw = quoted_transaction(self.signers, [bytes(64), bytes([7] * 64), bytes(64)], versioned)
-                transaction = WireTransaction(raw)
-
-                self.assertFalse(transaction.is_unsigned())
-                with self.assertRaisesRegex(SwapError, "already signed"):
-                    transaction.replace_blockhash(RECENT_BLOCKHASH)
-                self.assertEqual(bytes(transaction.raw), raw)
-
-    def test_decodes_base58_blockhashes(self):
-        for blockhash in (RECENT_BLOCKHASH, bytes(32), bytes([0, 0, 255] + [1] * 29)):
-            self.assertEqual(b58decode(b58encode(blockhash)), blockhash)
-        self.assertEqual(b58decode("11111111111111111111111111111111"), bytes(32))
-
-
 class PostJsonTest(unittest.TestCase):
     def test_errors_name_the_host_and_never_the_url(self):
         for url, message in (
-            ("http://127.0.0.1:1/secret-token?api-key=secret-token", "getLatestBlockhash to 127.0.0.1 got no response"),
-            ("127.0.0.1/secret-token?api-key=secret-token", "getLatestBlockhash: the URL is not a valid"),
+            ("http://127.0.0.1:1/secret-token?api-key=secret-token", "quote to 127.0.0.1 got no response"),
+            ("127.0.0.1/secret-token?api-key=secret-token", "quote: the URL is not a valid"),
         ):
             with self.subTest(url=url):
                 with self.assertRaises(SwapError) as raised:
-                    swap.post_json("getLatestBlockhash", url, {}, {})
+                    swap.post_json("quote", url, {}, {})
                 self.assertIn(message, str(raised.exception))
                 self.assertNotIn("secret-token", str(raised.exception))
 
@@ -159,7 +122,7 @@ class RunTest(unittest.TestCase):
         replies = {"quote": (200, self.quote), "execute": execute_reply}
         args = swap.build_parser().parse_args([
             "--input-mint", "in", "--output-mint", "out", "--amount", "1", "--keypair", self.keypair,
-            "--api-key", "key", "--rpc-url", "", *flags,
+            "--api-key", "key", *flags,
         ])
         self.output = io.StringIO()
         def post_json_stub(operation, *_):
