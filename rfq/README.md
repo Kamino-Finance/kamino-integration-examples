@@ -195,7 +195,6 @@ Sell 0.01 SOL for USDC with a user keypair that is not your maker wallet. Create
 
 ```bash
 export RFQ_INTEGRATOR_API_KEY=replace-with-your-integrator-key
-export RPC_URL=https://api.mainnet-beta.solana.com
 python swap.py \
   --input-mint So11111111111111111111111111111111111111112 \
   --output-mint EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v \
@@ -211,9 +210,9 @@ python swap.py \
 
 The script signs the transaction the server returns without inspecting its instructions, so it trusts the RFQ server to have built the swap you asked for. A production integration should decode the transaction and check the transfers before signing.
 
-When the quoted transaction carries no signature, the script fetches a recent blockhash from `--rpc-url` (default `$RPC_URL`) and writes it over the quoted one before signing. Without an RPC URL it signs the quote as received and says so; the quoted blockhash stays valid until `expires_at`. A quote that already carries a signature is always signed as received.
+The script signs the transaction exactly as received and keeps the quoted blockhash, which stays valid until `expires_at`.
 
-A filled run prints the bid id, the output amount and the time left before `expires_at`. Without `--no-execute` it then prints what happened to the blockhash and each signature slot as `signed` or `empty`. After you sign, your slot is signed; the server signs at execute, and the maker signs last unless the quote arrived already signed. Without fills, it exits with `error: no fill: no_eligible_bid`. A bad key exits with `error: quote failed with HTTP 401: invalid api key`.
+A filled run prints the bid id, the output amount and the time left before `expires_at`. Without `--no-execute` it then signs, executes, and prints the bid status and the transaction signature. Without fills, it exits with `error: no fill: no_eligible_bid`. A bad key exits with `error: quote failed with HTTP 401: invalid api key`.
 
 ## Maker API
 
@@ -522,8 +521,8 @@ Errors: `400` for a malformed request or a user who cannot fund the input (the m
 
 A filled quote is one of two kinds, told apart by its transaction:
 
-- **No signature at all.** The maker signs after the user and the server. The quoted blockhash stays valid until `expires_at`. You may write a more recent one over it immediately before the user signs, fetched at `confirmed` commitment or stronger; change nothing else.
-- **A signature present.** The maker has signed the quoted message. Sign the transaction exactly as quoted: a new blockhash would void that signature.
+- **No signature at all.** The maker signs after the user and the server. The server's slot may hold a placeholder, 64 bytes of `0x01`. It is not a signature, so the quote still counts as unsigned; send the slot back as quoted or empty. The quoted blockhash stays valid until `expires_at`. You may write a more recent one over it immediately before the user signs, fetched at `confirmed` commitment or stronger; change nothing else.
+- **Any other signature present.** The maker has signed the quoted message. Sign the transaction exactly as quoted: a new blockhash would void that signature.
 
 Then find the user's wallet among the transaction's signers, sign the message bytes with the user's key, and write the 64-byte signature into that slot. The server rejects a transaction whose message differs from the quote in anything but the blockhash of an unsigned quote.
 
